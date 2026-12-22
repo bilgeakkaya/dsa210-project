@@ -1,0 +1,174 @@
+"""Build the daily analysis table from the three data sources.
+
+Inputs (kept out of the public repo, see README "Data"):
+  - daily_health.csv   daily Apple Health aggregates
+  - gezi_log.xlsx/.csv personal outing log, one row per outing
+Weather is downloaded from the Open-Meteo historical archive.
+
+Usage:
+  python src/build_dataset.py --health data/daily_health.csv \
+      --outings data/gezi_log.xlsx --out data/daily_dataset.csv \
+      --weather-cache data/weather_istanbul.csv
+"""
+import argparse
+import os
+import re
+
+import holidays
+import pandas as pd
+import requests
+
+ISTANBUL = {"latitude": 41.01, "longitude": 28.98}
+WEATHER_VARS = [
+    "temperature_2m_max",
+    "temperature_2m_min",
+    "temperature_2m_mean",
+    "precipitation_sum",
+    "daylight_duration",
+]
+
+# Farther outing types win when a day has more than one outing.
+OUTING_RANK = {
+    "none": 0,
+    "kampus_ici_yakini": 1,
+    "sehir_ici_gezi": 2,
+    "sehir_disi_gezi": 3,
+    "yurt_disi_gezi": 4,
+}
+LABEL_FIXES = {"sehir_disi_ada": "sehir_disi_gezi", "yurt_disi": "yurt_disi_gezi"}
+
+
+def parse_hours(text):
+    """'13-19' -> (13, 19). Returns (None, None) when it cannot be read."""
+    if pd.isna(text):
+        return None, None
+    m = re.fullmatch(r"\s*(\d{1,2})\s*-\s*(\d{1,2})\s*(am|pm)?\s*", str(text).lower())
+    if not m:
+        return None, None
+    start, end = int(m.group(1)), int(m.group(2))
+    if not (0 <= start <= 24 and 0 <= end <= 24 and start < end):
+        return None, None
+    return start, end
+
+
+def hours_union(intervals):
+    """Total hours covered by a list of (start, end) intervals."""
+    hours = set()
+    for start, end in intervals:
+        hours.update(range(start, end))
+    return len(hours)
+
+
+def load_outings(path):
+    if str(path).endswith((".xlsx", ".xls")):
+        log = pd.read_excel(path)
+    else:
+        log = pd.read_csv(path)
+    log["tarih"] = pd.to_datetime(log["tarih"]).dt.normalize()
+    log["hareket_turu"] = log["hareket_turu"].str.strip().replace(LABEL_FIXES)
+    unknown = set(log["hareket_turu"]) - set(OUTING_RANK)
+    if unknown:
+        raise ValueError(f"Unknown hareket_turu values: {unknown}")
+    log[["start", "end"]] = log["saat_araligi"].apply(lambda s: pd.Series(parse_hours(s)))
+    bad = log[log["start"].isna()]
+    if len(bad):
+        print("Unreadable saat_araligi (hours ignored):")
+        print(bad[["tarih", "saat_araligi", "not"]].to_string(index=False))
+    return log
+
+
+def outings_per_day(log):
+    rows = []
+    for day, g in log.groupby("tarih"):
+        main = max(g["hareket_turu"], key=OUTING_RANK.get)
+        intervals = [(int(s), int(e)) for s, e in zip(g["start"], g["end"]) if pd.notna(s)]
+        rows.append(
+            {
+                "date": day,
+                "outing_type": main,
+                "n_outings": len(g),
+                "hours_out": hours_union(intervals) if intervals else None,
+                "out_start_hour": min(s for s, _ in intervals) if intervals else None,
+                "out_end_hour": max(e for _, e in intervals) if intervals else None,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def fetch_weather(start, end):
+    params = {
+        **ISTANBUL,
+        "start_date": start,
+        "end_date": end,
+        "daily": ",".join(WEATHER_VARS),
+        "timezone": "Europe/Istanbul",
+    }
+    r = requests.get("https://archive-api.open-meteo.com/v1/archive", params=params, timeout=60)
+    r.raise_for_status()
+    w = pd.DataFrame(r.json()["daily"]).rename(
+        columns={
+            "time": "date",
+            "temperature_2m_max": "temp_max_c",
+            "temperature_2m_min": "temp_min_c",
+            "temperature_2m_mean": "temp_mean_c",
+            "precipitation_sum": "precip_mm",
+            "daylight_duration": "daylight_h",
+        }
+    )
+    w["date"] = pd.to_datetime(w["date"])
+    w["daylight_h"] = (w["daylight_h"] / 3600).round(2)
+    return w
+
+
+def load_weather(start, end, cache_path=None):
+    """Download weather once and reuse the saved copy (the API rate-limits)."""
+    if cache_path and os.path.exists(cache_path):
+        w = pd.read_csv(cache_path, parse_dates=["date"])
+        if w["date"].min() <= start and w["date"].max() >= end:
+            return w
+    w = fetch_weather(start.date().isoformat(), end.date().isoformat())
+    if cache_path:
+        w.to_csv(cache_path, index=False, date_format="%Y-%m-%d")
+    return w
+
+
+def build(health_path, outings_path, weather_cache=None):
+    health = pd.read_csv(health_path, parse_dates=["date"])
+    start, end = health["date"].min(), health["date"].max()
+
+    weather = load_weather(start, end, weather_cache)
+    outings = outings_per_day(load_outings(outings_path))
+
+    df = health.merge(weather, on="date", how="left").merge(outings, on="date", how="left")
+    df["outing_type"] = df["outing_type"].fillna("none")
+    df["n_outings"] = df["n_outings"].fillna(0).astype(int)
+    df["is_outing"] = df["outing_type"].ne("none")
+
+    # Istanbul weather says nothing about days spent abroad.
+    abroad = df["outing_type"].eq("yurt_disi_gezi")
+    df.loc[abroad, ["temp_max_c", "temp_min_c", "temp_mean_c", "precip_mm", "daylight_h"]] = None
+
+    tr = holidays.Turkey(years=range(start.year, end.year + 1))
+    df["weekday"] = df["date"].dt.day_name()
+    df["day_type"] = df["date"].dt.dayofweek.map(lambda d: "weekend" if d >= 5 else "weekday")
+    df["public_holiday"] = df["date"].dt.date.map(lambda d: d in tr)
+    df["year"] = df["date"].dt.year
+    df["month"] = df["date"].dt.month
+    return df
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--health", required=True)
+    p.add_argument("--outings", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--weather-cache", default="data/weather_istanbul.csv")
+    a = p.parse_args()
+    df = build(a.health, a.outings, a.weather_cache)
+    df.to_csv(a.out, index=False, date_format="%Y-%m-%d")
+    print(f"Wrote {len(df)} days to {a.out}")
+    print(df["outing_type"].value_counts().to_string())
+
+
+if __name__ == "__main__":
+    main()

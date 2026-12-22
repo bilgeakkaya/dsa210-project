@@ -1,0 +1,6 @@
+# Personal raw data stays local (Apple Health export, outing log, merged table)
+data/*
+!data/weather_istanbul.csv
+export.xml
+*.xlsx
+__pycache__/
