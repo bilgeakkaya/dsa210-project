@@ -95,6 +95,28 @@ def outings_per_day(log):
     return pd.DataFrame(rows)
 
 
+def place(note):
+    """First word of the note, used as the trip destination ('Muğla 2. gün' -> 'muğla')."""
+    return str(note).strip().split()[0].lower() if pd.notna(note) and str(note).strip() else ""
+
+
+def trip_gap_days(log, max_gap=4):
+    """Unlogged days between two trip days to the same place, close together.
+
+    The log only lists days I remember clearly, so the middle days of a trip
+    are sometimes missing. Those days are probably also travel days, so they
+    should not be counted as normal days.
+    """
+    trips = log[log["hareket_turu"].isin(["sehir_disi_gezi", "yurt_disi_gezi"])].sort_values("tarih")
+    trips = list(zip(trips["tarih"], trips["not"].map(place)))
+    logged = set(log["tarih"])
+    gaps = set()
+    for (a, place_a), (b, place_b) in zip(trips, trips[1:]):
+        if place_a == place_b and 1 < (b - a).days <= max_gap:
+            gaps.update(d for d in pd.date_range(a, b)[1:-1] if d not in logged)
+    return gaps
+
+
 def fetch_weather(start, end):
     params = {
         **ISTANBUL,
@@ -137,12 +159,14 @@ def build(health_path, outings_path, weather_cache=None):
     start, end = health["date"].min(), health["date"].max()
 
     weather = load_weather(start, end, weather_cache)
-    outings = outings_per_day(load_outings(outings_path))
+    log = load_outings(outings_path)
+    outings = outings_per_day(log)
 
     df = health.merge(weather, on="date", how="left").merge(outings, on="date", how="left")
     df["outing_type"] = df["outing_type"].fillna("none")
     df["n_outings"] = df["n_outings"].fillna(0).astype(int)
     df["is_outing"] = df["outing_type"].ne("none")
+    df["trip_gap"] = df["date"].isin(trip_gap_days(log))
 
     # Istanbul weather says nothing about days spent abroad.
     abroad = df["outing_type"].eq("yurt_disi_gezi")

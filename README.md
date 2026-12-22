@@ -15,7 +15,7 @@ All data is about me, from 2021-08-08 to 2026-12-17 (1,958 days).
 | Istanbul weather | Daily max, min and mean temperature, precipitation, daylight hours | [Open-Meteo historical archive](https://open-meteo.com/en/docs/historical-weather-api) | Yes, `data/weather_istanbul.csv` |
 | Turkish public holidays | Holiday flag per day | `holidays` Python package | Generated |
 
-Outing types, from nearest to farthest: `kampus_ici_yakini` (on or near campus, beyond a normal school day), `sehir_ici_gezi` (another district of Istanbul), `sehir_disi_gezi` (another city in Turkey), `yurt_disi_gezi` (abroad). Days with no row in the log are normal days (`none`). When a day has several outings, the farthest one is kept and the hours are combined. Istanbul weather is left empty for days spent abroad.
+Outing types, from nearest to farthest: `kampus_ici_yakini` (an outing that starts and ends at campus, beyond a normal school day), `sehir_ici_gezi` (another district of Istanbul), `sehir_disi_gezi` (another city in Turkey), `yurt_disi_gezi` (abroad). Days with no row in the log are normal days (`none`). The log skips some middle days of trips, so an unlogged day between two out-of-town or abroad days to the same place, at most 4 days apart, is flagged `trip_gap` and left out of the normal-day group in the comparisons. When a day has several outings, the farthest one is kept and the hours are combined. Istanbul weather is left empty for days spent abroad.
 
 `src/build_dataset.py` joins everything into one row per day (`data/daily_dataset.csv`, kept local):
 
