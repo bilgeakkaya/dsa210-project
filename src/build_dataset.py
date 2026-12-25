@@ -1,14 +1,15 @@
-"""Build the daily analysis table from the three data sources.
+"""Build the daily analysis table from the data sources.
 
 Inputs (kept out of the public repo, see README "Data"):
   - daily_health.csv   daily Apple Health aggregates
   - gezi_log.xlsx/.csv personal outing log, one row per outing
 Weather is downloaded from the Open-Meteo historical archive.
+Term, break and exam dates come from data/academic_calendar.csv.
 
 Usage:
   python src/build_dataset.py --health data/daily_health.csv \
       --outings data/gezi_log.xlsx --out data/daily_dataset.csv \
-      --weather-cache data/weather_istanbul.csv
+      --weather-cache data/weather_istanbul.csv --calendar data/academic_calendar.csv
 """
 import argparse
 import os
@@ -35,6 +36,10 @@ OUTING_RANK = {
     "sehir_disi_gezi": 3,
     "yurt_disi_gezi": 4,
 }
+# Phones were collected at school, so lesson-hour steps are missing on school
+# days up to this date. See "Data cleaning" in the README.
+PHONE_COLLECTED_UNTIL = pd.Timestamp("2023-12-04")
+
 LABEL_FIXES = {"sehir_disi_ada": "sehir_disi_gezi", "yurt_disi": "yurt_disi_gezi"}
 
 
@@ -154,7 +159,24 @@ def load_weather(start, end, cache_path=None):
     return w
 
 
-def build(health_path, outings_path, weather_cache=None):
+def add_academic_period(df, calendar_path):
+    """Label every day with a life stage and an academic period."""
+    cal = pd.read_csv(calendar_path, parse_dates=["start", "end"]).sort_values("start")
+    if (cal["end"] < cal["start"]).any():
+        raise ValueError("Academic calendar has a period that ends before it starts")
+    if (cal["start"].iloc[1:].values != (cal["end"].iloc[:-1] + pd.Timedelta(days=1)).values).any():
+        raise ValueError("Academic calendar periods must follow each other without gaps or overlaps")
+    if df["date"].min() < cal["start"].min() or df["date"].max() > cal["end"].max():
+        raise ValueError("Academic calendar does not cover every day in the data")
+    return pd.merge_asof(
+        df.sort_values("date"),
+        cal[["start", "life_stage", "academic_period"]],
+        left_on="date",
+        right_on="start",
+    ).drop(columns="start")
+
+
+def build(health_path, outings_path, weather_cache=None, calendar_path="data/academic_calendar.csv"):
     health = pd.read_csv(health_path, parse_dates=["date"])
     start, end = health["date"].min(), health["date"].max()
 
@@ -178,7 +200,28 @@ def build(health_path, outings_path, weather_cache=None):
     df["public_holiday"] = df["date"].dt.date.map(lambda d: d in tr)
     df["year"] = df["date"].dt.year
     df["month"] = df["date"].dt.month
+    df = add_academic_period(df, calendar_path)
+
+    # Flag the days whose step count misses the lesson hours.
+    df["phone_collected"] = (
+        (df["date"] <= PHONE_COLLECTED_UNTIL)
+        & df["academic_period"].eq("term")
+        & df["day_type"].eq("weekday")
+        & ~df["public_holiday"]
+    )
     return df
+
+
+def check(df):
+    """Stop if the table breaks a rule the analysis relies on."""
+    if df["date"].duplicated().any():
+        raise ValueError("Duplicate dates")
+    if (df["date"].diff().dropna() != pd.Timedelta(days=1)).any():
+        raise ValueError("Missing dates")
+    if df[["steps", "distance_km", "life_stage", "academic_period"]].isna().any().any():
+        raise ValueError("Missing values in a required column")
+    if (df[["steps", "distance_km", "floors"]] < 0).any().any():
+        raise ValueError("Negative activity values")
 
 
 def main():
@@ -187,11 +230,15 @@ def main():
     p.add_argument("--outings", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--weather-cache", default="data/weather_istanbul.csv")
+    p.add_argument("--calendar", default="data/academic_calendar.csv")
     a = p.parse_args()
-    df = build(a.health, a.outings, a.weather_cache)
+    df = build(a.health, a.outings, a.weather_cache, a.calendar)
+    check(df)
     df.to_csv(a.out, index=False, date_format="%Y-%m-%d")
     print(f"Wrote {len(df)} days to {a.out}")
     print(df["outing_type"].value_counts().to_string())
+    print(df.groupby(["life_stage", "academic_period"], sort=False).size().to_string())
+    print(f"School days with the phone collected: {df['phone_collected'].sum()}")
 
 
 if __name__ == "__main__":
