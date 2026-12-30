@@ -48,21 +48,55 @@ python src/eda.py --data data/daily_dataset.csv --out figures
 
 ![Steps on dry and rainy days](figures/rain.png)
 
-These are first descriptive results. Hypothesis tests come next.
+These charts are descriptive. The differences are tested in [Findings](#findings).
 
-## Research Question and Hypothesis
-- **Question:** ...
-- **H₀:** ...
-- **H₁:** ...
+## Research Question and Hypotheses
+**Question:** How do my daily steps change with my university week, my outings and the weather?
+
+| | H₀ (no effect) | H₁ |
+|---|---|---|
+| **1. Weekday** | At university, weekday and weekend steps have the same distribution | They differ (two-sided) |
+| **2. Outing** | Steps on outing days are not higher than on normal days | Steps are higher on outing days (one-sided) |
+| **3. Rain** | Steps on rainy days are not lower than on dry days | Steps are lower on rainy days (one-sided) |
 
 ## Methods
 1. Data collection and cleaning
 2. Exploratory data analysis (EDA)
 3. Hypothesis testing
+   - Step counts are skewed, so the tests compare ranks instead of means. Hypotheses 1 and 2 use the Mann-Whitney U test.
+   - Hypotheses 1 and 3 use university term days without an outing. Hypothesis 2 uses all days since 2023-12-05, without the `trip_gap` days.
+   - A rainy day has at least 1 mm of rain. In this sample 43% of weekend days were rainy but only 33% of weekdays, and I walk less on weekends anyway. Hypothesis 3 therefore uses a permutation test that compares days only within the same semester and day type.
+   - The significance level is 0.05, and the three p-values are corrected with Holm's method.
+   - Confidence intervals come from a bootstrap that resamples whole weeks, because nearby days are similar.
 4. Machine learning
 
 ## Findings
-Results will be added after the analysis is complete.
+**I walk more on weekdays and on outing days. I found no clear evidence that I walk less when it rains.**
+
+![Difference in median daily steps for the three hypotheses](figures/hypothesis_tests.png)
+
+| Hypothesis | Days compared | Median steps | Difference (95% CI) | Corrected p | Decision |
+|---|---|---|---|---|---|
+| 1. Weekday vs weekend | 316 vs 116 | 5,428 vs 2,548 | +2,880 (2,119 to 3,673) | < 0.001 | Reject H₀ |
+| 2. Outing vs normal day | 99 vs 1,009 | 7,538 vs 3,091 | +4,447 (2,454 to 5,186) | < 0.001 | Reject H₀ |
+| 3. Rainy vs dry day | 155 vs 277 | 4,422 vs 4,809 | -136 (-820 to 562) | 0.13 | Do not reject H₀ |
+
+The rain difference is calculated within weekdays and weekends separately and then averaged, so it is smaller than the gap between the two medians.
+
+I also checked whether the results depend on how the days were chosen:
+- **Weekday:** in 51 of the 62 weeks that have both kinds of day, my median weekday was higher than my median weekend day. The result also holds without public holidays.
+- **Outing:** the result holds when outing days are compared only with normal days from the same period and day type, and when the 12 days abroad are left out (median 6,048).
+- **Rain:** the result stays non-significant for weekdays alone, for weekends alone, and when a rainy day means at least 5 mm or 10 mm.
+
+`src/hypothesis_tests.py` runs all the tests and checks:
+
+```
+python src/hypothesis_tests.py --data data/daily_dataset.csv --out figures
+```
 
 ## Limitations and Future Work
-To be discussed after the results are finalized.
+- The hypotheses were chosen after looking at the charts, and they are tested on the same days. New data would be a stronger test.
+- Not rejecting H₀ for rain does not prove that rain has no effect. The interval still allows a drop of about 800 steps.
+- The weather is one daily value for Istanbul, so it does not show whether it rained while I was outside.
+- The phone only counts steps when I carry it.
+- These are observations about one person. They show differences, not causes, and do not apply to other students.
